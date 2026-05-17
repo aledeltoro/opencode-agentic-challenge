@@ -222,6 +222,59 @@ GET /payments/txn_abc123
 
 ---
 
+## GET /metrics
+
+Returns a point-in-time snapshot of all service counters and state. Useful for operational monitoring and dashboards.
+
+### Request
+
+```http
+GET /metrics
+```
+
+No query parameters or request body required.
+
+### Response
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+```
+
+```json
+{
+  "total_received":        1024,
+  "completed":             980,
+  "failed":                30,
+  "duplicates_in_flight":  5,
+  "duplicates_cached":     9,
+  "queue_full_rejected":   0,
+  "circuit_opens":         1,
+  "queue_depth":           14,
+  "circuit_breaker_state": "closed",
+  "psp_success_rate":      0.9706,
+  "avg_wait_ms":           0,
+  "uptime_seconds":        3620
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `total_received` | integer | Total jobs dequeued and processed by workers since startup |
+| `completed` | integer | Jobs that reached `approved` or `declined` (PSP responded successfully) |
+| `failed` | integer | Jobs that failed due to infrastructure errors (timeout, psp_error, circuit_open, shutdown) |
+| `duplicates_in_flight` | integer | POST /payments requests rejected as `duplicate_in_flight` (409) |
+| `duplicates_cached` | integer | POST /payments requests served from idempotency cache (200 replay) |
+| `queue_full_rejected` | integer | POST /payments requests rejected because the queue was full (503) |
+| `circuit_opens` | integer | Number of times the circuit breaker transitioned to Open state |
+| `queue_depth` | integer | Current number of jobs buffered in the queue channel |
+| `circuit_breaker_state` | string | Current circuit breaker state: `"closed"`, `"open"`, `"half_open"`, or `"disabled"` |
+| `psp_success_rate` | float | `completed / (completed + failed)`. `0` if no jobs have been processed yet |
+| `avg_wait_ms` | integer | Reserved for future use; always `0` |
+| `uptime_seconds` | integer | Seconds since the server process started |
+
+---
+
 ## GET /healthz
 
 Liveness probe. Always returns `200 OK` while the process is running.

@@ -159,7 +159,7 @@ func newTestServer(
 		WorkerConcurrency: workerCount,
 		QueueCapacity:     queueCap,
 	}
-	router := api.NewRouter(cfg, reg, q)
+	router := api.NewRouter(cfg, reg, q, nil, time.Now())
 	srv := httptest.NewServer(router)
 
 	ts := &testServer{

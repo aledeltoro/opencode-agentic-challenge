@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/alejodeltoro/yuno-paygate/internal/api"
+	"github.com/alejodeltoro/yuno-paygate/internal/breaker"
 	"github.com/alejodeltoro/yuno-paygate/internal/config"
 	"github.com/alejodeltoro/yuno-paygate/internal/idempotency"
 	"github.com/alejodeltoro/yuno-paygate/internal/psp"
@@ -21,19 +22,25 @@ import (
 )
 
 func main() {
+	startTime := time.Now()
+
 	cfg := config.Load()
 
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	slog.Info("starting payment queueing service", "port", cfg.Port)
 
-	// Wire Phase 2 dependencies.
+	// Wire dependencies.
 	registry := idempotency.NewRegistry(time.Duration(cfg.IdempotencyTTLSeconds) * time.Second)
 	q := queue.New(cfg.QueueCapacity)
 	pspClient := psp.NewClient(cfg.PSPURL, cfg.PSPTimeoutMS)
 	limiter := ratelimit.New(cfg.RateRPS)
-	pool := queue.NewWorkerPool(q, registry, limiter, pspClient, cfg.WorkerConcurrency)
 
-	router := api.NewRouter(&cfg, registry, q)
+	// Circuit breaker: use configured threshold and cooldown.
+	b := breaker.New(cfg.BreakerThreshold, time.Duration(cfg.BreakerCooldownSeconds)*time.Second)
+
+	pool := queue.NewWorkerPoolWithBreaker(q, registry, limiter, pspClient, cfg.WorkerConcurrency, b)
+
+	router := api.NewRouter(&cfg, registry, q, b, startTime)
 
 	srv := &http.Server{
 		Addr:    ":" + cfg.Port,

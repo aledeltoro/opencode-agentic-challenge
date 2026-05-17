@@ -65,6 +65,38 @@ A single `Registry` (in-memory `sync.RWMutex` + `map[string]*Record`) is the sol
 
 `signal.NotifyContext` cancels a parent context on SIGINT/SIGTERM. The HTTP server drains in-flight requests via `srv.Shutdown(ctx)` (up to `DRAIN_TIMEOUT_SECONDS`). Only after the HTTP layer is quiet does `workerCancel()` propagate to all worker goroutines; any job that holds a rate-limiter token at shutdown time is marked `failed` with `error_category: "shutdown"`. `pool.Wait()` blocks until every goroutine has called `registry.SetTerminal`, ensuring no write races after process exit.
 
+### Circuit Breaker
+
+The service includes a hand-rolled three-state circuit breaker (`internal/breaker`) that wraps every PSP call in the worker loop. It protects the PSP from a flood of requests when it is unhealthy.
+
+**States:**
+
+| State | Behaviour |
+|---|---|
+| `closed` | Normal operation. All calls pass through. |
+| `open` | Tripped state. All calls are short-circuited immediately with `ErrCircuitOpen`. The job is marked failed with `error_category: "circuit_open"` without consuming a PSP connection. |
+| `half_open` | Probe state. A single trial call is allowed after the cooldown elapses. A successful probe closes the breaker; a failed probe re-opens it and resets the cooldown timer. |
+
+**Transition rules:**
+
+- `closed → open`: `BreakerThreshold` (default 10) consecutive failures are recorded without any intervening success.
+- `open → half_open`: `BreakerCooldownSeconds` (default 30) have elapsed since the breaker last opened.
+- `half_open → closed`: the single probe call succeeds.
+- `half_open → open`: the single probe call fails (new cooldown starts immediately).
+
+**Configuration** (environment variables):
+
+| Variable | Default | Description |
+|---|---|---|
+| `BREAKER_THRESHOLD` | `10` | Consecutive failure count that opens the breaker |
+| `BREAKER_COOLDOWN_SECONDS` | `30` | Seconds the breaker stays Open before probing |
+
+Every Closed→Open and HalfOpen→Open transition increments the `circuit_opens` counter visible at `GET /metrics`.
+
+### Metrics
+
+A package-level `*metrics.Counters` singleton (`metrics.Global`) accumulates atomic counters throughout the processing pipeline. Workers increment `total_received`, `completed`, and `failed`. The POST /payments handler increments `duplicates_in_flight`, `duplicates_cached`, and `queue_full_rejected`. The `GET /metrics` endpoint calls `metrics.Global.Snapshot(queueDepth, circuitState, startTime)` to produce a JSON-serialisable point-in-time view. All counters are `sync/atomic.Int64` so they are safe for concurrent access with no mutex overhead.
+
 ### Error Handling
 
 All non-2xx responses use a canonical JSON envelope `{"error":"code","message":"...","details":{}}`. `details` is always an object (never `null`) for consistent client-side handling. The `Recover` middleware catches any panicking handler, logs the stack trace via `slog`, and writes a `500 internal_error` response without leaking internals.

@@ -26,6 +26,12 @@ func testDeps(queueCap int) (*config.Config, *idempotency.Registry, *queue.Queue
 	return cfg, reg, q
 }
 
+// newTestRouter creates a router with nil breaker and a fixed startTime for
+// use in unit tests that don't care about the circuit breaker or uptime.
+func newTestRouter(cfg *config.Config, reg *idempotency.Registry, q *queue.Queue) http.Handler {
+	return NewRouter(cfg, reg, q, nil, time.Now())
+}
+
 // postPayment is a helper that sends a POST /payments with the given body.
 func postPayment(t *testing.T, router http.Handler, body interface{}) *httptest.ResponseRecorder {
 	t.Helper()
@@ -66,7 +72,7 @@ func decodeBody(t *testing.T, rr *httptest.ResponseRecorder) map[string]interfac
 func TestHandleHealthz(t *testing.T) {
 	t.Parallel()
 	cfg, reg, q := testDeps(100)
-	router := NewRouter(cfg, reg, q)
+	router := newTestRouter(cfg, reg, q)
 
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	rr := httptest.NewRecorder()
@@ -86,7 +92,7 @@ func TestHandleHealthz(t *testing.T) {
 func TestSubmitPaymentNew(t *testing.T) {
 	t.Parallel()
 	cfg, reg, q := testDeps(100)
-	router := NewRouter(cfg, reg, q)
+	router := newTestRouter(cfg, reg, q)
 
 	rr := postPayment(t, router, validPayload("txn-new-001"))
 
@@ -116,7 +122,7 @@ func TestSubmitPaymentNew(t *testing.T) {
 func TestSubmitPaymentValidationError(t *testing.T) {
 	t.Parallel()
 	cfg, reg, q := testDeps(100)
-	router := NewRouter(cfg, reg, q)
+	router := newTestRouter(cfg, reg, q)
 
 	payload := map[string]interface{}{
 		"transaction_id": "txn-val-err",
@@ -140,7 +146,7 @@ func TestSubmitPaymentValidationError(t *testing.T) {
 func TestSubmitPaymentDuplicateInFlight(t *testing.T) {
 	t.Parallel()
 	cfg, reg, q := testDeps(100)
-	router := NewRouter(cfg, reg, q)
+	router := newTestRouter(cfg, reg, q)
 
 	payload := validPayload("txn-dup-inflight")
 
@@ -164,7 +170,7 @@ func TestSubmitPaymentDuplicateInFlight(t *testing.T) {
 func TestSubmitPaymentCachedReplay(t *testing.T) {
 	t.Parallel()
 	cfg, reg, q := testDeps(100)
-	router := NewRouter(cfg, reg, q)
+	router := newTestRouter(cfg, reg, q)
 
 	txnID := "txn-cached-replay"
 	fp := idempotency.Fingerprint(txnID, "cust-1", 10000, "IDR")
@@ -203,7 +209,7 @@ func TestSubmitPaymentCachedReplay(t *testing.T) {
 func TestSubmitPaymentFingerprintConflict(t *testing.T) {
 	t.Parallel()
 	cfg, reg, q := testDeps(100)
-	router := NewRouter(cfg, reg, q)
+	router := newTestRouter(cfg, reg, q)
 
 	txnID := "txn-fp-conflict"
 	rr1 := postPayment(t, router, map[string]interface{}{
@@ -237,7 +243,7 @@ func TestSubmitPaymentFingerprintConflict(t *testing.T) {
 func TestSubmitPaymentQueueFull(t *testing.T) {
 	t.Parallel()
 	cfg, reg, q := testDeps(0)
-	router := NewRouter(cfg, reg, q)
+	router := newTestRouter(cfg, reg, q)
 
 	rr := postPayment(t, router, validPayload("txn-queue-full"))
 
@@ -258,7 +264,7 @@ func TestSubmitPaymentQueueFull(t *testing.T) {
 func TestGetPaymentStatusQueued(t *testing.T) {
 	t.Parallel()
 	cfg, reg, q := testDeps(100)
-	router := NewRouter(cfg, reg, q)
+	router := newTestRouter(cfg, reg, q)
 
 	txnID := "txn-get-queued"
 	postPayment(t, router, validPayload(txnID))
@@ -287,7 +293,7 @@ func TestGetPaymentStatusQueued(t *testing.T) {
 func TestGetPaymentStatusProcessing(t *testing.T) {
 	t.Parallel()
 	cfg, reg, q := testDeps(100)
-	router := NewRouter(cfg, reg, q)
+	router := newTestRouter(cfg, reg, q)
 
 	txnID := "txn-get-processing"
 	fp := idempotency.Fingerprint(txnID, "cust-1", 5000, "USD")
@@ -325,7 +331,7 @@ func TestGetPaymentStatusProcessing(t *testing.T) {
 func TestGetPaymentStatusCompleted(t *testing.T) {
 	t.Parallel()
 	cfg, reg, q := testDeps(100)
-	router := NewRouter(cfg, reg, q)
+	router := newTestRouter(cfg, reg, q)
 
 	txnID := "txn-get-completed"
 	fp := idempotency.Fingerprint(txnID, "cust-1", 8000, "SGD")
@@ -375,7 +381,7 @@ func TestGetPaymentStatusCompleted(t *testing.T) {
 func TestGetPaymentStatusFailed(t *testing.T) {
 	t.Parallel()
 	cfg, reg, q := testDeps(100)
-	router := NewRouter(cfg, reg, q)
+	router := newTestRouter(cfg, reg, q)
 
 	txnID := "txn-get-failed"
 	fp := idempotency.Fingerprint(txnID, "cust-1", 1000, "IDR")
@@ -424,7 +430,7 @@ func TestGetPaymentStatusFailed(t *testing.T) {
 func TestGetPaymentStatusNotFound(t *testing.T) {
 	t.Parallel()
 	cfg, reg, q := testDeps(100)
-	router := NewRouter(cfg, reg, q)
+	router := newTestRouter(cfg, reg, q)
 
 	req := httptest.NewRequest(http.MethodGet, "/payments/does-not-exist", nil)
 	rr := httptest.NewRecorder()
@@ -444,7 +450,7 @@ func TestGetPaymentStatusNotFound(t *testing.T) {
 func TestValidationMultipleErrors(t *testing.T) {
 	t.Parallel()
 	cfg, reg, q := testDeps(100)
-	router := NewRouter(cfg, reg, q)
+	router := newTestRouter(cfg, reg, q)
 
 	// Empty body — all fields missing.
 	req := httptest.NewRequest(http.MethodPost, "/payments",
@@ -500,7 +506,7 @@ func TestHandleReadyz(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			cfg, reg, q := testDeps(tt.capacity)
-			router := NewRouter(cfg, reg, q)
+			router := newTestRouter(cfg, reg, q)
 
 			// Enqueue jobs to fill the queue to the desired level.
 			for i := 0; i < tt.enqueue; i++ {
@@ -540,5 +546,57 @@ func TestCalcETA(t *testing.T) {
 	expected := 10.0/50 + 0.3*(10.0/32)
 	if eta != expected {
 		t.Errorf("calcETA(10, 50, 32) = %v, want %v", eta, expected)
+	}
+}
+
+// TestHandleMetrics verifies that GET /metrics returns 200 with all required
+// JSON fields in the snapshot.
+func TestHandleMetrics(t *testing.T) {
+	t.Parallel()
+	cfg, reg, q := testDeps(100)
+	router := newTestRouter(cfg, reg, q)
+
+	// Submit 2 payments to exercise the queue path; we primarily care that
+	// the metrics endpoint returns the correct shape regardless of counts.
+	postPayment(t, router, validPayload("txn-metrics-001"))
+	postPayment(t, router, validPayload("txn-metrics-002"))
+
+	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	rr := httptest.NewRecorder()
+	router.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Errorf("GET /metrics: expected 200, got %d\nbody: %s", rr.Code, rr.Body.String())
+	}
+
+	body := decodeBody(t, rr)
+
+	requiredFields := []string{
+		"total_received",
+		"completed",
+		"failed",
+		"duplicates_in_flight",
+		"duplicates_cached",
+		"queue_full_rejected",
+		"circuit_opens",
+		"queue_depth",
+		"circuit_breaker_state",
+		"psp_success_rate",
+		"uptime_seconds",
+	}
+	for _, field := range requiredFields {
+		if _, ok := body[field]; !ok {
+			t.Errorf("GET /metrics response missing required field %q", field)
+		}
+	}
+
+	// With a nil breaker, circuit_breaker_state must be "disabled".
+	if got, ok := body["circuit_breaker_state"].(string); !ok || got != "disabled" {
+		t.Errorf("circuit_breaker_state = %v, want %q", body["circuit_breaker_state"], "disabled")
+	}
+
+	// queue_depth must be a number (JSON float64 in Go map).
+	if _, ok := body["queue_depth"].(float64); !ok {
+		t.Errorf("queue_depth = %T %v, want a number", body["queue_depth"], body["queue_depth"])
 	}
 }

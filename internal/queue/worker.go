@@ -2,10 +2,13 @@ package queue
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
+	"github.com/alejodeltoro/yuno-paygate/internal/breaker"
 	"github.com/alejodeltoro/yuno-paygate/internal/idempotency"
+	"github.com/alejodeltoro/yuno-paygate/internal/metrics"
 	"github.com/alejodeltoro/yuno-paygate/internal/psp"
 	"github.com/alejodeltoro/yuno-paygate/internal/ratelimit"
 )
@@ -18,10 +21,12 @@ type WorkerPool struct {
 	limiter     *ratelimit.Limiter
 	pspClient   *psp.Client
 	concurrency int
+	breaker     *breaker.Breaker // nil = no circuit breaker
 	wg          sync.WaitGroup
 }
 
-// NewWorkerPool creates a WorkerPool. Start must be called to launch goroutines.
+// NewWorkerPool creates a WorkerPool without a circuit breaker. Start must be
+// called to launch goroutines.
 func NewWorkerPool(
 	q *Queue,
 	reg *idempotency.Registry,
@@ -35,6 +40,26 @@ func NewWorkerPool(
 		limiter:     lim,
 		pspClient:   pspClient,
 		concurrency: concurrency,
+	}
+}
+
+// NewWorkerPoolWithBreaker creates a WorkerPool with a circuit breaker. Start
+// must be called to launch goroutines.
+func NewWorkerPoolWithBreaker(
+	q *Queue,
+	reg *idempotency.Registry,
+	lim *ratelimit.Limiter,
+	pspClient *psp.Client,
+	concurrency int,
+	b *breaker.Breaker,
+) *WorkerPool {
+	return &WorkerPool{
+		queue:       q,
+		registry:    reg,
+		limiter:     lim,
+		pspClient:   pspClient,
+		concurrency: concurrency,
+		breaker:     b,
 	}
 }
 
@@ -65,6 +90,9 @@ func (p *WorkerPool) runWorker(ctx context.Context) {
 			return
 		}
 
+		// Count every dequeued job as received by the worker.
+		metrics.Global.TotalReceived.Add(1)
+
 		p.queue.IncrementDispatched()
 		p.registry.SetProcessing(job.TxnID, time.Now())
 
@@ -76,6 +104,7 @@ func (p *WorkerPool) runWorker(ctx context.Context) {
 				ErrorCategory: "shutdown",
 				CompletedAt:   time.Now(),
 			})
+			metrics.Global.Failed.Add(1)
 			return
 		}
 
@@ -86,16 +115,46 @@ func (p *WorkerPool) runWorker(ctx context.Context) {
 			continue
 		}
 
-		// Call the PSP.
-		resp, pspErr := p.pspClient.Authorize(ctx, psp.AuthRequest{
+		authReq := psp.AuthRequest{
 			TransactionID:     job.TxnID,
 			Amount:            rec.Amount,
 			Currency:          rec.Currency,
 			CustomerReference: rec.CustomerID,
-		})
+		}
+
+		// Call the PSP, optionally protected by the circuit breaker.
+		var resp psp.AuthResponse
+		var pspErr error
+
+		if p.breaker != nil {
+			breakerErr := p.breaker.Execute(func() error {
+				resp, pspErr = p.pspClient.Authorize(ctx, authReq)
+				return pspErr
+			})
+			if errors.Is(breakerErr, breaker.ErrCircuitOpen) {
+				// Circuit is open: mark job failed without attempting a PSP call.
+				p.registry.SetTerminal(job.TxnID, &idempotency.PSPResult{
+					Status:        "error",
+					ErrorCategory: "circuit_open",
+					CompletedAt:   time.Now(),
+				})
+				metrics.Global.Failed.Add(1)
+				continue
+			}
+			// pspErr is set by the closure; fall through to normal result handling.
+		} else {
+			resp, pspErr = p.pspClient.Authorize(ctx, authReq)
+		}
 
 		result := buildPSPResult(resp, pspErr)
 		p.registry.SetTerminal(job.TxnID, result)
+
+		// Update metrics based on terminal result.
+		if result.Status == "approved" || result.Status == "declined" {
+			metrics.Global.Completed.Add(1)
+		} else {
+			metrics.Global.Failed.Add(1)
+		}
 	}
 }
 

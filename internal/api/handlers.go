@@ -6,20 +6,24 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/alejodeltoro/yuno-paygate/internal/breaker"
 	"github.com/alejodeltoro/yuno-paygate/internal/config"
 	"github.com/alejodeltoro/yuno-paygate/internal/idempotency"
+	"github.com/alejodeltoro/yuno-paygate/internal/metrics"
 	"github.com/alejodeltoro/yuno-paygate/internal/queue"
 )
 
 // NewRouter creates and returns the service's HTTP handler tree.
-// cfg, registry, and q are injected so handlers can access shared state.
-func NewRouter(cfg *config.Config, registry *idempotency.Registry, q *queue.Queue) http.Handler {
+// cfg, registry, q, b, and startTime are injected so handlers can access
+// shared state. b may be nil when no circuit breaker is configured.
+func NewRouter(cfg *config.Config, registry *idempotency.Registry, q *queue.Queue, b *breaker.Breaker, startTime time.Time) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", handleHealthz)
 	mux.HandleFunc("GET /readyz", makeReadyzHandler(cfg, q))
 	mux.HandleFunc("POST /payments", makeSubmitPaymentHandler(cfg, registry, q))
 	mux.HandleFunc("GET /payments/{id}", makeGetPaymentStatusHandler(cfg, registry, q))
+	mux.HandleFunc("GET /metrics", handleMetrics(cfg, q, b, startTime))
 
 	// Chain middleware: RequestID → AccessLog → Recover → mux
 	return RequestID(AccessLog(Recover(mux)))
@@ -48,6 +52,19 @@ func makeReadyzHandler(cfg *config.Config, q *queue.Queue) http.HandlerFunc {
 			"status":      "ready",
 			"queue_depth": depth,
 		})
+	}
+}
+
+// handleMetrics returns the GET /metrics handler. It collects a point-in-time
+// snapshot of all service metrics and returns it as JSON.
+func handleMetrics(cfg *config.Config, q *queue.Queue, b *breaker.Breaker, startTime time.Time) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		circuitState := "disabled"
+		if b != nil {
+			circuitState = b.StateString()
+		}
+		snap := metrics.Global.Snapshot(q.Depth(), circuitState, startTime)
+		WriteJSON(w, http.StatusOK, snap)
 	}
 }
 
@@ -124,6 +141,7 @@ func makeSubmitPaymentHandler(cfg *config.Config, reg *idempotency.Registry, q *
 		result, existing := reg.InsertIfAbsent(rec)
 		switch result {
 		case idempotency.InsertDuplicateInFlight:
+			metrics.Global.DuplicatesInFlight.Add(1)
 			WriteErrorWithDetails(w, http.StatusConflict, "duplicate_in_flight",
 				"transaction is already queued or being processed",
 				map[string]interface{}{
@@ -134,6 +152,7 @@ func makeSubmitPaymentHandler(cfg *config.Config, reg *idempotency.Registry, q *
 			return
 
 		case idempotency.InsertCachedTerminal:
+			metrics.Global.DuplicatesCached.Add(1)
 			w.Header().Set("X-Idempotent-Replay", "true")
 			writeTerminalResponse(w, cfg, existing, q)
 			return
@@ -152,6 +171,7 @@ func makeSubmitPaymentHandler(cfg *config.Config, reg *idempotency.Registry, q *
 		if err != nil {
 			// Rollback the registry entry so the slot is freed.
 			reg.Rollback(rec.TxnID)
+			metrics.Global.QueueFullRejected.Add(1)
 			w.Header().Set("Retry-After", "1")
 			WriteError(w, http.StatusServiceUnavailable, "queue_full",
 				"service is at capacity, please retry")
