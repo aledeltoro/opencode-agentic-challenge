@@ -14,15 +14,26 @@ import (
 
 	"github.com/alejodeltoro/yuno-paygate/internal/api"
 	"github.com/alejodeltoro/yuno-paygate/internal/config"
+	"github.com/alejodeltoro/yuno-paygate/internal/idempotency"
+	"github.com/alejodeltoro/yuno-paygate/internal/psp"
+	"github.com/alejodeltoro/yuno-paygate/internal/queue"
+	"github.com/alejodeltoro/yuno-paygate/internal/ratelimit"
 )
 
 func main() {
 	cfg := config.Load()
 
-	// Use structured JSON logging for easy parsing in production/CI.
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	slog.Info("starting payment queueing service", "port", cfg.Port)
 
-	router := api.NewRouter(&cfg)
+	// Wire Phase 2 dependencies.
+	registry := idempotency.NewRegistry(time.Duration(cfg.IdempotencyTTLSeconds) * time.Second)
+	q := queue.New(cfg.QueueCapacity)
+	pspClient := psp.NewClient(cfg.PSPURL, cfg.PSPTimeoutMS)
+	limiter := ratelimit.New(cfg.RateRPS)
+	pool := queue.NewWorkerPool(q, registry, limiter, pspClient, cfg.WorkerConcurrency)
+
+	router := api.NewRouter(&cfg, registry, q)
 
 	srv := &http.Server{
 		Addr:    ":" + cfg.Port,
@@ -32,6 +43,25 @@ func main() {
 	// Signal context: cancelled on SIGINT or SIGTERM.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Start worker pool. Workers run until workerCtx is cancelled.
+	workerCtx, workerCancel := context.WithCancel(context.Background())
+	defer workerCancel()
+	pool.Start(workerCtx)
+
+	// Start TTL sweep goroutine (60s interval).
+	go func() {
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				registry.Sweep()
+			case <-workerCtx.Done():
+				return
+			}
+		}
+	}()
 
 	go func() {
 		slog.Info("server starting", "port", cfg.Port)
@@ -55,5 +85,8 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		slog.Error("graceful shutdown failed", "err", err)
 	}
+
+	// Cancel workers after HTTP server drains.
+	workerCancel()
 	slog.Info("server stopped")
 }
