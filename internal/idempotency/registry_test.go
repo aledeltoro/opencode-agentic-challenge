@@ -162,9 +162,9 @@ func TestTTLExpiry(t *testing.T) {
 	reg.InsertIfAbsent(rec)
 	reg.SetProcessing("txn-006", time.Now())
 	reg.SetTerminal("txn-006", &PSPResult{
-		Status:      "approved",
+		Status:       "approved",
 		PSPReference: "psp_ref_006",
-		CompletedAt: time.Now(),
+		CompletedAt:  time.Now(),
 	})
 
 	// Wait for TTL to expire.
@@ -238,33 +238,84 @@ func TestSetProcessing(t *testing.T) {
 }
 
 // TestSetTerminal verifies that SetTerminal stores the PSPResult and
-// transitions State correctly.
+// transitions State correctly for all terminal outcome branches:
+//   - "approved" → StateCompleted
+//   - "declined" → StateCompleted
+//   - "error" (with ErrorCategory) → StateFailed
 func TestSetTerminal(t *testing.T) {
 	t.Parallel()
-	reg := NewRegistry(10 * time.Minute)
-	rec := makeRecord("txn-010", "cust-10", 8000, "IDR")
-	reg.InsertIfAbsent(rec)
-	reg.SetProcessing("txn-010", time.Now())
 
-	result := &PSPResult{
-		Status:       "approved",
-		PSPReference: "psp_ref_010",
-		CompletedAt:  time.Now(),
+	tests := []struct {
+		name          string
+		txnID         string
+		result        *PSPResult
+		wantState     State
+		wantCategory  string
+		wantReference string
+	}{
+		{
+			name:  "approved maps to StateCompleted",
+			txnID: "txn-terminal-approved",
+			result: &PSPResult{
+				Status:       "approved",
+				PSPReference: "psp_ref_approved",
+				CompletedAt:  time.Now(),
+			},
+			wantState:     StateCompleted,
+			wantReference: "psp_ref_approved",
+		},
+		{
+			name:  "declined maps to StateCompleted",
+			txnID: "txn-terminal-declined",
+			result: &PSPResult{
+				Status:        "declined",
+				PSPReference:  "psp_ref_declined",
+				DeclineReason: "insufficient_funds",
+				CompletedAt:   time.Now(),
+			},
+			wantState:     StateCompleted,
+			wantReference: "psp_ref_declined",
+		},
+		{
+			name:  "error with ErrorCategory maps to StateFailed",
+			txnID: "txn-terminal-error",
+			result: &PSPResult{
+				Status:        "error",
+				ErrorCategory: "psp_timeout",
+				CompletedAt:   time.Now(),
+			},
+			wantState:    StateFailed,
+			wantCategory: "psp_timeout",
+		},
 	}
-	reg.SetTerminal("txn-010", result)
 
-	got := reg.Get("txn-010")
-	if got == nil {
-		t.Fatal("record not found")
-	}
-	if got.State != StateCompleted {
-		t.Errorf("expected StateCompleted, got %s", got.State)
-	}
-	if got.Result == nil {
-		t.Fatal("expected Result to be set")
-	}
-	if got.Result.PSPReference != "psp_ref_010" {
-		t.Errorf("unexpected PSPReference: %s", got.Result.PSPReference)
+	for _, tt := range tests {
+		tt := tt // capture loop variable for parallel subtests
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			reg := NewRegistry(10 * time.Minute)
+			rec := makeRecord(tt.txnID, "cust-terminal", 8000, "IDR")
+			reg.InsertIfAbsent(rec)
+			reg.SetProcessing(tt.txnID, time.Now())
+			reg.SetTerminal(tt.txnID, tt.result)
+
+			got := reg.Get(tt.txnID)
+			if got == nil {
+				t.Fatal("record not found after SetTerminal")
+			}
+			if got.State != tt.wantState {
+				t.Errorf("State = %s, want %s", got.State, tt.wantState)
+			}
+			if got.Result == nil {
+				t.Fatal("Result is nil after SetTerminal")
+			}
+			if tt.wantReference != "" && got.Result.PSPReference != tt.wantReference {
+				t.Errorf("PSPReference = %q, want %q", got.Result.PSPReference, tt.wantReference)
+			}
+			if tt.wantCategory != "" && got.Result.ErrorCategory != tt.wantCategory {
+				t.Errorf("ErrorCategory = %q, want %q", got.Result.ErrorCategory, tt.wantCategory)
+			}
+		})
 	}
 }
 

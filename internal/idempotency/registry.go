@@ -64,7 +64,7 @@ type Record struct {
 	State       State
 	Seq         uint64
 	EnqueuedAt  time.Time
-	StartedAt   time.Time  // set when transitioning to Processing
+	StartedAt   time.Time // set when transitioning to Processing
 	UpdatedAt   time.Time
 	Result      *PSPResult // nil until terminal state is reached
 }
@@ -109,6 +109,13 @@ func Fingerprint(txnID, customerID string, amount int64, currency string) string
 
 // InsertIfAbsent atomically checks for a duplicate record and inserts if new.
 // It returns (InsertResult, existing *Record or nil).
+//
+// Ordering of checks is deliberate:
+//  1. Expiry check first: an expired terminal record is deleted and treated as
+//     a brand-new submission. This means a second request with a different
+//     fingerprint on an *expired* record gets InsertOK (not InsertFingerprintConflict),
+//     which is intentional — expired records are effectively tombstoned.
+//  2. Fingerprint conflict is only checked for *live* (non-expired) records.
 //
 // The caller MUST enqueue after a successful InsertOK. If enqueue fails,
 // call Rollback(txnID) to remove the record and keep the registry consistent.

@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/alejodeltoro/yuno-paygate/internal/idempotency"
@@ -17,6 +18,7 @@ type WorkerPool struct {
 	limiter     *ratelimit.Limiter
 	pspClient   *psp.Client
 	concurrency int
+	wg          sync.WaitGroup
 }
 
 // NewWorkerPool creates a WorkerPool. Start must be called to launch goroutines.
@@ -37,15 +39,25 @@ func NewWorkerPool(
 }
 
 // Start launches concurrency worker goroutines. Each goroutine runs until ctx
-// is cancelled or the queue is closed.
+// is cancelled or the queue is closed. The WaitGroup is incremented before
+// launching so that Wait() blocks until all workers have exited.
 func (p *WorkerPool) Start(ctx context.Context) {
+	p.wg.Add(p.concurrency)
 	for i := 0; i < p.concurrency; i++ {
 		go p.runWorker(ctx)
 	}
 }
 
+// Wait blocks until all worker goroutines launched by Start have returned.
+// Call this after cancelling the worker context to drain in-flight jobs before
+// exiting the process.
+func (p *WorkerPool) Wait() {
+	p.wg.Wait()
+}
+
 // runWorker is the inner loop executed by each goroutine.
 func (p *WorkerPool) runWorker(ctx context.Context) {
+	defer p.wg.Done()
 	for {
 		job, err := p.queue.Dequeue(ctx)
 		if err != nil {

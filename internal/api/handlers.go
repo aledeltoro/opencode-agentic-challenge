@@ -17,6 +17,7 @@ func NewRouter(cfg *config.Config, registry *idempotency.Registry, q *queue.Queu
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", handleHealthz)
+	mux.HandleFunc("GET /readyz", makeReadyzHandler(cfg, q))
 	mux.HandleFunc("POST /payments", makeSubmitPaymentHandler(cfg, registry, q))
 	mux.HandleFunc("GET /payments/{id}", makeGetPaymentStatusHandler(cfg, registry, q))
 
@@ -27,6 +28,27 @@ func NewRouter(cfg *config.Config, registry *idempotency.Registry, q *queue.Queu
 // handleHealthz always returns 200 OK with a trivial JSON body.
 func handleHealthz(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// makeReadyzHandler returns the GET /readyz handler. The service is considered
+// ready when the queue is not at full capacity (depth < capacity).
+// Returns 503 when depth >= capacity, 200 otherwise.
+func makeReadyzHandler(cfg *config.Config, q *queue.Queue) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		depth := q.Depth()
+		if depth >= cfg.QueueCapacity {
+			WriteJSON(w, http.StatusServiceUnavailable, map[string]interface{}{
+				"status":      "not_ready",
+				"reason":      "queue_full",
+				"queue_depth": depth,
+			})
+			return
+		}
+		WriteJSON(w, http.StatusOK, map[string]interface{}{
+			"status":      "ready",
+			"queue_depth": depth,
+		})
+	}
 }
 
 // ---- request / response shapes ----
@@ -102,13 +124,13 @@ func makeSubmitPaymentHandler(cfg *config.Config, reg *idempotency.Registry, q *
 		result, existing := reg.InsertIfAbsent(rec)
 		switch result {
 		case idempotency.InsertDuplicateInFlight:
-			WriteJSON(w, http.StatusConflict, map[string]interface{}{
-				"error":         "duplicate_in_flight",
-				"message":       "transaction is already queued or being processed",
-				"transaction_id": existing.TxnID,
-				"current_state": existing.State.String(),
-				"status_url":    "/payments/" + existing.TxnID,
-			})
+			WriteErrorWithDetails(w, http.StatusConflict, "duplicate_in_flight",
+				"transaction is already queued or being processed",
+				map[string]interface{}{
+					"transaction_id": existing.TxnID,
+					"current_state":  existing.State.String(),
+					"status_url":     "/payments/" + existing.TxnID,
+				})
 			return
 
 		case idempotency.InsertCachedTerminal:
@@ -117,11 +139,11 @@ func makeSubmitPaymentHandler(cfg *config.Config, reg *idempotency.Registry, q *
 			return
 
 		case idempotency.InsertFingerprintConflict:
-			WriteJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{
-				"error":          "idempotency_key_conflict",
-				"message":        "transaction_id reused with different payload",
-				"transaction_id": existing.TxnID,
-			})
+			WriteErrorWithDetails(w, http.StatusUnprocessableEntity, "idempotency_key_conflict",
+				"transaction_id reused with different payload",
+				map[string]interface{}{
+					"transaction_id": existing.TxnID,
+				})
 			return
 		}
 
@@ -187,10 +209,10 @@ func makeGetPaymentStatusHandler(cfg *config.Config, reg *idempotency.Registry, 
 				"transaction_id": rec.TxnID,
 				"state":          "completed",
 				"result": map[string]interface{}{
-					"status":        res.Status,
-					"psp_reference": res.PSPReference,
+					"status":         res.Status,
+					"psp_reference":  res.PSPReference,
 					"decline_reason": res.DeclineReason,
-					"completed_at":  res.CompletedAt.UTC().Format(time.RFC3339),
+					"completed_at":   res.CompletedAt.UTC().Format(time.RFC3339),
 				},
 			})
 

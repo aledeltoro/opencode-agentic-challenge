@@ -458,6 +458,73 @@ func TestValidationMultipleErrors(t *testing.T) {
 	}
 }
 
+// TestHandleReadyz verifies GET /readyz returns 200 when queue is not full
+// and 503 when queue is at or above capacity.
+func TestHandleReadyz(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		capacity    int
+		enqueue     int // number of jobs to enqueue before the request
+		wantStatus  int
+		wantStatus_ string
+	}{
+		{
+			name:        "ready when queue has space",
+			capacity:    10,
+			enqueue:     5,
+			wantStatus:  http.StatusOK,
+			wantStatus_: "ready",
+		},
+		{
+			name:        "ready when queue is empty",
+			capacity:    10,
+			enqueue:     0,
+			wantStatus:  http.StatusOK,
+			wantStatus_: "ready",
+		},
+		{
+			name:        "not_ready when queue is full",
+			capacity:    1,
+			enqueue:     1,
+			wantStatus:  http.StatusServiceUnavailable,
+			wantStatus_: "not_ready",
+		},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, reg, q := testDeps(tt.capacity)
+			router := NewRouter(cfg, reg, q)
+
+			// Enqueue jobs to fill the queue to the desired level.
+			for i := 0; i < tt.enqueue; i++ {
+				if _, err := q.Enqueue("txn-readyz-fill"); err != nil {
+					t.Fatalf("pre-fill Enqueue %d: %v", i, err)
+				}
+			}
+
+			req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+			rr := httptest.NewRecorder()
+			router.ServeHTTP(rr, req)
+
+			if rr.Code != tt.wantStatus {
+				t.Errorf("status = %d, want %d (body: %s)", rr.Code, tt.wantStatus, rr.Body.String())
+			}
+			body := decodeBody(t, rr)
+			if body["status"] != tt.wantStatus_ {
+				t.Errorf("body status = %q, want %q", body["status"], tt.wantStatus_)
+			}
+			if _, ok := body["queue_depth"]; !ok {
+				t.Error("missing queue_depth field in response")
+			}
+		})
+	}
+}
+
 // TestCalcETA verifies the ETA formula via white-box test on the package function.
 func TestCalcETA(t *testing.T) {
 	t.Parallel()

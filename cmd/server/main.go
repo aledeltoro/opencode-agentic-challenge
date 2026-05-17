@@ -46,7 +46,6 @@ func main() {
 
 	// Start worker pool. Workers run until workerCtx is cancelled.
 	workerCtx, workerCancel := context.WithCancel(context.Background())
-	defer workerCancel()
 	pool.Start(workerCtx)
 
 	// Start TTL sweep goroutine (60s interval).
@@ -86,7 +85,10 @@ func main() {
 		slog.Error("graceful shutdown failed", "err", err)
 	}
 
-	// Cancel workers after HTTP server drains.
+	// Cancel workers after HTTP server drains, then wait for all in-flight
+	// jobs to call SetTerminal before the process exits.
 	workerCancel()
+	pool.Wait()
+	slog.Info("all workers drained")
 	slog.Info("server stopped")
 }

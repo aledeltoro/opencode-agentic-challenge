@@ -23,7 +23,7 @@ type AuthRequest struct {
 // AuthResponse is the successful response from the PSP.
 type AuthResponse struct {
 	PSPReference  string    `json:"psp_reference"`
-	Status        string    `json:"status"`           // "approved" | "declined"
+	Status        string    `json:"status"` // "approved" | "declined"
 	DeclineReason string    `json:"decline_reason"`
 	ProcessedAt   time.Time `json:"processed_at"`
 }
