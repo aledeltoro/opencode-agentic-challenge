@@ -1,0 +1,9 @@
+.env
+.env.local
+bin/
+loadtest
+*.exe
+*.test
+.DS_Store
+.idea/
+.vscode/
