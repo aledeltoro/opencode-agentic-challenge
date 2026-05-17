@@ -1,4 +1,4 @@
-.PHONY: run run-mockpsp run-all test loadtest build
+.PHONY: run run-mockpsp run-all test loadtest build docker-build docker-up docker-down docker-logs docker-loadtest docker-smoke docker-ps
 
 ## run: Start the payment server (PORT=8080 by default).
 run:
@@ -30,3 +30,43 @@ build:
 	go build -o bin/server ./cmd/server
 	go build -o bin/mockpsp ./cmd/mockpsp
 	go build -o bin/loadtest ./cmd/loadtest
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Docker Compose targets
+# ──────────────────────────────────────────────────────────────────────────────
+
+## docker-build: Build server, mockpsp, and loadtest images via compose.
+docker-build:
+	docker compose --profile tools build
+
+## docker-up: Build (if needed) and start the stack in the background.
+docker-up:
+	docker compose up -d --build
+	@echo ""
+	@echo "Stack is up:"
+	@echo "  server:  http://localhost:8080/healthz"
+	@echo "  mockpsp: http://localhost:9090/authorize"
+	@echo "Follow logs with:  make docker-logs"
+
+## docker-down: Stop and remove containers and networks. Keeps images.
+docker-down:
+	docker compose down
+
+## docker-logs: Tail logs from all services (Ctrl-C to detach).
+docker-logs:
+	docker compose logs -f --tail=100
+
+## docker-ps: Show stack status.
+docker-ps:
+	docker compose ps
+
+## docker-loadtest: Run the loadtest binary inside the compose network.
+## Requires: make docker-up
+docker-loadtest:
+	docker compose --profile tools run --rm loadtest \
+		-url http://server:8080 -n 200 -dup 0.1 -burst-ms 5000
+
+## docker-smoke: Run scripts/smoke.sh against the docker-deployed stack.
+docker-smoke:
+	@echo "Running smoke test against http://localhost:8080 ..."
+	@./scripts/smoke.sh

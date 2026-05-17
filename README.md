@@ -11,8 +11,21 @@ yuno-paygate sits between checkout and your Payment Service Provider (PSP), prot
 ### Prerequisites
 
 - Go 1.25+
+- (Optional, for one-command spin-up) Docker 24+ and Docker Compose v2
 
-### Run locally
+### Run the full stack with Docker Compose (recommended)
+
+```bash
+make docker-build       # build the images (one-time)
+make docker-up          # start server + mockpsp in the background
+make docker-smoke       # verify with smoke test
+make docker-loadtest    # exercise under burst load
+make docker-down        # stop everything
+```
+
+`server` is reachable at http://localhost:8080, `mockpsp` at http://localhost:9090.
+
+### Run locally (Go toolchain required)
 
 ```bash
 # Terminal 1 — start mock PSP on :9090
@@ -46,6 +59,8 @@ All configuration is via environment variables with safe defaults.
 | `BREAKER_COOLDOWN_SECONDS` | `30` | Time the open circuit waits before half-opening |
 | `MOCK_PSP_FAILURE_RATE` | `0.07` | Fraction of mock PSP calls that return HTTP 502 |
 | `MOCK_PSP_PORT` | `9090` | Port the mock PSP binary listens on |
+
+When running via `make docker-up`, copy `.env.example` to `.env` to override any of these.
 
 ## API Reference
 
