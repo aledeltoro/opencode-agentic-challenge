@@ -1,0 +1,65 @@
+name: yuno-paygate
+
+services:
+  mockpsp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        BIN: mockpsp
+    image: yuno-paygate/mockpsp:dev
+    container_name: yuno-mockpsp
+    environment:
+      MOCK_PSP_PORT: "9090"
+      MOCK_PSP_FAILURE_RATE: "${MOCK_PSP_FAILURE_RATE:-0.07}"
+    ports:
+      - "9090:9090"
+    networks:
+      - paygate
+    restart: unless-stopped
+
+  server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        BIN: server
+    image: yuno-paygate/server:dev
+    container_name: yuno-server
+    environment:
+      PORT: "8080"
+      PSP_URL: "http://mockpsp:9090/authorize"
+      RATE_RPS: "${RATE_RPS:-50}"
+      WORKER_CONCURRENCY: "${WORKER_CONCURRENCY:-32}"
+      QUEUE_CAPACITY: "${QUEUE_CAPACITY:-50000}"
+      IDEMPOTENCY_TTL_SECONDS: "${IDEMPOTENCY_TTL_SECONDS:-600}"
+      PSP_TIMEOUT_MS: "${PSP_TIMEOUT_MS:-2000}"
+      DRAIN_TIMEOUT_SECONDS: "${DRAIN_TIMEOUT_SECONDS:-10}"
+      BREAKER_THRESHOLD: "${BREAKER_THRESHOLD:-10}"
+      BREAKER_COOLDOWN_SECONDS: "${BREAKER_COOLDOWN_SECONDS:-30}"
+    ports:
+      - "8080:8080"
+    networks:
+      - paygate
+    depends_on:
+      mockpsp:
+        condition: service_started
+    restart: unless-stopped
+
+  loadtest:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        BIN: loadtest
+    image: yuno-paygate/loadtest:dev
+    profiles: ["tools"]
+    networks:
+      - paygate
+    depends_on:
+      - server
+    command: ["-url", "http://server:8080", "-n", "200", "-dup", "0.1", "-burst-ms", "5000"]
+
+networks:
+  paygate:
+    driver: bridge
