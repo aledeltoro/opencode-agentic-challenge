@@ -41,11 +41,9 @@ func makeReadyzHandler(cfg *config.Config, q *queue.Queue) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		depth := q.Depth()
 		if depth >= cfg.QueueCapacity {
-			WriteJSON(w, http.StatusServiceUnavailable, map[string]interface{}{
-				"status":      "not_ready",
-				"reason":      "queue_full",
-				"queue_depth": depth,
-			})
+			WriteErrorWithDetails(w, http.StatusServiceUnavailable, "queue_full",
+				"service is not ready: queue is at capacity",
+				map[string]int{"queue_depth": depth})
 			return
 		}
 		WriteJSON(w, http.StatusOK, map[string]interface{}{

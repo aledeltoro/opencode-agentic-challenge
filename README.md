@@ -10,7 +10,7 @@ yuno-paygate sits between checkout and your Payment Service Provider (PSP), prot
 
 ### Prerequisites
 
-- Go 1.22+
+- Go 1.25+
 
 ### Run locally
 
@@ -57,6 +57,7 @@ See [API.md](API.md) for full request/response documentation and examples.
 |---|---|---|
 | `POST` | `/payments` | Submit a payment authorization request |
 | `GET` | `/payments/{id}` | Poll payment status |
+| `GET` | `/metrics` | Metrics snapshot (total received, success rate, circuit state, queue depth) |
 | `GET` | `/healthz` | Liveness probe — always `200 {"status":"ok"}` |
 | `GET` | `/readyz` | Readiness probe — `503` when queue is full |
 

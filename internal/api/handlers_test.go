@@ -475,7 +475,7 @@ func TestHandleReadyz(t *testing.T) {
 		enqueue        int // number of jobs to enqueue before the request
 		wantHTTPStatus int
 		wantBodyStatus string
-		wantReason     string
+		wantErrorCode  string
 	}{
 		{
 			name:           "ready when queue has space",
@@ -496,8 +496,8 @@ func TestHandleReadyz(t *testing.T) {
 			capacity:       1,
 			enqueue:        1,
 			wantHTTPStatus: http.StatusServiceUnavailable,
-			wantBodyStatus: "not_ready",
-			wantReason:     "queue_full",
+			wantBodyStatus: "queue_full",
+			wantErrorCode:  "queue_full",
 		},
 	}
 
@@ -523,15 +523,25 @@ func TestHandleReadyz(t *testing.T) {
 				t.Errorf("status = %d, want %d (body: %s)", rr.Code, tt.wantHTTPStatus, rr.Body.String())
 			}
 			body := decodeBody(t, rr)
-			if body["status"] != tt.wantBodyStatus {
-				t.Errorf("body status = %q, want %q", body["status"], tt.wantBodyStatus)
-			}
-			if _, ok := body["queue_depth"]; !ok {
-				t.Error("missing queue_depth field in response")
-			}
-			if tt.wantReason != "" {
-				if body["reason"] != tt.wantReason {
-					t.Errorf("body reason = %q, want %q", body["reason"], tt.wantReason)
+			if tt.wantErrorCode != "" {
+				// 503 path: canonical error envelope — check body["error"] and
+				// that queue_depth appears inside body["details"].
+				if body["error"] != tt.wantErrorCode {
+					t.Errorf("body error = %q, want %q", body["error"], tt.wantErrorCode)
+				}
+				details, ok := body["details"].(map[string]interface{})
+				if !ok {
+					t.Errorf("expected details object, got %T %v", body["details"], body["details"])
+				} else if _, ok := details["queue_depth"]; !ok {
+					t.Error("missing queue_depth in details")
+				}
+			} else {
+				// 200 path: plain success body — check body["status"] and queue_depth.
+				if body["status"] != tt.wantBodyStatus {
+					t.Errorf("body status = %q, want %q", body["status"], tt.wantBodyStatus)
+				}
+				if _, ok := body["queue_depth"]; !ok {
+					t.Error("missing queue_depth field in response")
 				}
 			}
 		})
@@ -582,6 +592,7 @@ func TestHandleMetrics(t *testing.T) {
 		"queue_depth",
 		"circuit_breaker_state",
 		"psp_success_rate",
+		"avg_wait_ms",
 		"uptime_seconds",
 	}
 	for _, field := range requiredFields {
