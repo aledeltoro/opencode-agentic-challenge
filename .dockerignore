@@ -1,0 +1,38 @@
+# VCS
+.git/
+.gitignore
+.gi/
+
+# Local build artifacts
+bin/
+loadtest
+*.exe
+*.test
+*.out
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+
+# OS junk
+.DS_Store
+Thumbs.db
+
+# Agent tooling
+.agents/
+.opencode/
+skills-lock.json
+
+# Host-side scripts
+scripts/
+
+# Docs (don't need inside runtime images)
+*.md
+
+# Docker meta (avoid recursive context bloat)
+Dockerfile
+docker-compose.yml
+.dockerignore
+.env
+.env.local
