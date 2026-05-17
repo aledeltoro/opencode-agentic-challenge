@@ -464,32 +464,34 @@ func TestHandleReadyz(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name        string
-		capacity    int
-		enqueue     int // number of jobs to enqueue before the request
-		wantStatus  int
-		wantStatus_ string
+		name           string
+		capacity       int
+		enqueue        int // number of jobs to enqueue before the request
+		wantHTTPStatus int
+		wantBodyStatus string
+		wantReason     string
 	}{
 		{
-			name:        "ready when queue has space",
-			capacity:    10,
-			enqueue:     5,
-			wantStatus:  http.StatusOK,
-			wantStatus_: "ready",
+			name:           "ready when queue has space",
+			capacity:       10,
+			enqueue:        5,
+			wantHTTPStatus: http.StatusOK,
+			wantBodyStatus: "ready",
 		},
 		{
-			name:        "ready when queue is empty",
-			capacity:    10,
-			enqueue:     0,
-			wantStatus:  http.StatusOK,
-			wantStatus_: "ready",
+			name:           "ready when queue is empty",
+			capacity:       10,
+			enqueue:        0,
+			wantHTTPStatus: http.StatusOK,
+			wantBodyStatus: "ready",
 		},
 		{
-			name:        "not_ready when queue is full",
-			capacity:    1,
-			enqueue:     1,
-			wantStatus:  http.StatusServiceUnavailable,
-			wantStatus_: "not_ready",
+			name:           "not_ready when queue is full",
+			capacity:       1,
+			enqueue:        1,
+			wantHTTPStatus: http.StatusServiceUnavailable,
+			wantBodyStatus: "not_ready",
+			wantReason:     "queue_full",
 		},
 	}
 
@@ -511,15 +513,20 @@ func TestHandleReadyz(t *testing.T) {
 			rr := httptest.NewRecorder()
 			router.ServeHTTP(rr, req)
 
-			if rr.Code != tt.wantStatus {
-				t.Errorf("status = %d, want %d (body: %s)", rr.Code, tt.wantStatus, rr.Body.String())
+			if rr.Code != tt.wantHTTPStatus {
+				t.Errorf("status = %d, want %d (body: %s)", rr.Code, tt.wantHTTPStatus, rr.Body.String())
 			}
 			body := decodeBody(t, rr)
-			if body["status"] != tt.wantStatus_ {
-				t.Errorf("body status = %q, want %q", body["status"], tt.wantStatus_)
+			if body["status"] != tt.wantBodyStatus {
+				t.Errorf("body status = %q, want %q", body["status"], tt.wantBodyStatus)
 			}
 			if _, ok := body["queue_depth"]; !ok {
 				t.Error("missing queue_depth field in response")
+			}
+			if tt.wantReason != "" {
+				if body["reason"] != tt.wantReason {
+					t.Errorf("body reason = %q, want %q", body["reason"], tt.wantReason)
+				}
 			}
 		})
 	}

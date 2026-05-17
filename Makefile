@@ -20,22 +20,13 @@ test:
 	go test -race ./...
 
 ## loadtest: Run the load-test client against a local server.
-## NOTE: cmd/loadtest is implemented in Phase 4. This target will skip until then.
+## Requires: make run-all (or a running server on :8080).
 loadtest:
-	@if [ ! -d "./cmd/loadtest" ]; then \
-		echo "cmd/loadtest not yet implemented (Phase 4). Skipping."; \
-	else \
-		go run ./cmd/loadtest -url http://localhost:8080 -n 200 -dup 0.1 -burst-ms 5000; \
-	fi
+	go run ./cmd/loadtest -url http://localhost:8080 -n 200 -dup 0.1 -burst-ms 5000
 
 ## build: Compile all binaries to ./bin/.
-## NOTE: cmd/loadtest binary is added in Phase 4.
 build:
 	@mkdir -p bin
 	go build -o bin/server ./cmd/server
 	go build -o bin/mockpsp ./cmd/mockpsp
-	@if [ -d "./cmd/loadtest" ]; then \
-		go build -o bin/loadtest ./cmd/loadtest; \
-	else \
-		echo "Skipping loadtest binary (Phase 4 not yet implemented)."; \
-	fi
+	go build -o bin/loadtest ./cmd/loadtest

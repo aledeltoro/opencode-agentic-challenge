@@ -30,8 +30,14 @@ func TestRequestIDMiddleware(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	var lastID string
+	// Collect IDs sequentially (subtests are sequential here since we need
+	// to compare consecutive IDs). Each subtest captures tt to avoid loop
+	// variable aliasing. t.Parallel() is not used in these subtests because
+	// the "second request gets different ID" case requires ordering.
+	ids := make([]string, len(tests))
 	for i, tt := range tests {
+		tt := tt
+		i := i
 		t.Run(tt.name, func(t *testing.T) {
 			req := httptest.NewRequest(tt.method, tt.path, nil)
 			rr := httptest.NewRecorder()
@@ -45,10 +51,10 @@ func TestRequestIDMiddleware(t *testing.T) {
 				t.Errorf("X-Request-ID %q does not match UUID format 8-4-4-4-12", id)
 			}
 			// Verify consecutive requests get distinct IDs.
-			if i > 0 && id == lastID {
+			if i > 0 && id == ids[i-1] {
 				t.Errorf("consecutive requests got the same request ID: %q", id)
 			}
-			lastID = id
+			ids[i] = id
 		})
 	}
 }
