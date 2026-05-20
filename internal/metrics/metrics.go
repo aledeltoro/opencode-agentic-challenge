@@ -39,6 +39,19 @@ type Snapshot struct {
 // Global is the package-level singleton used by handlers and workers.
 var Global = &Counters{}
 
+// Reset zeros all counters on c. Safe to call from test teardown or before a
+// benchmarking run. Competes with concurrent Add calls — callers must ensure no
+// concurrent accesses during Reset.
+func (c *Counters) Reset() {
+	c.TotalReceived.Store(0)
+	c.Completed.Store(0)
+	c.Failed.Store(0)
+	c.DuplicatesInFlight.Store(0)
+	c.DuplicatesCached.Store(0)
+	c.QueueFullRejected.Store(0)
+	c.CircuitOpens.Store(0)
+}
+
 // Snapshot returns a point-in-time snapshot. queueDepth and circuitState are
 // passed in because they live outside this package.
 func (c *Counters) Snapshot(queueDepth int, circuitState string, startTime time.Time) Snapshot {

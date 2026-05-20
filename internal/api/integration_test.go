@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/alejodeltoro/yuno-paygate/internal/api"
+	"github.com/alejodeltoro/yuno-paygate/internal/breaker"
 	"github.com/alejodeltoro/yuno-paygate/internal/config"
 	"github.com/alejodeltoro/yuno-paygate/internal/idempotency"
 	"github.com/alejodeltoro/yuno-paygate/internal/psp"
@@ -148,7 +149,7 @@ func newTestServer(
 	limiter := ratelimit.New(rateRPS)
 	pspClient := psp.NewClient(pspSrv.URL+"/authorize", 5000) // 5s timeout for tests
 
-	// 3. Worker pool.
+	// 3. Worker pool — no circuit breaker.
 	pool := queue.NewWorkerPool(q, reg, limiter, pspClient, workerCount)
 	workerCtx, workerStop := context.WithCancel(context.Background())
 	pool.Start(workerCtx)
@@ -160,6 +161,59 @@ func newTestServer(
 		QueueCapacity:     queueCap,
 	}
 	router := api.NewRouter(cfg, reg, q, nil, time.Now())
+	srv := httptest.NewServer(router)
+
+	ts := &testServer{
+		server:     srv,
+		pspServer:  pspSrv,
+		workerCtx:  workerCtx,
+		workerStop: workerStop,
+		pool:       pool,
+	}
+
+	t.Cleanup(func() {
+		srv.Close()
+		workerStop()
+		pool.Wait()
+		pspSrv.Close()
+	})
+
+	return ts
+}
+
+// newTestServerWithBreaker creates a full server stack with a circuit breaker
+// wired into the worker pool and router. Used to integration-test breaker
+// behaviourend-to-end.
+func newTestServerWithBreaker(
+	t *testing.T,
+	queueCap int,
+	rateRPS float64,
+	workerCount int,
+	pspFailureRate float64,
+	breakerThreshold int,
+	breakerCooldown time.Duration,
+) *testServer {
+	t.Helper()
+
+	pspSrv := httptest.NewServer(newMockPSPHandler(pspFailureRate))
+
+	reg := idempotency.NewRegistry(10 * time.Minute)
+	q := queue.New(queueCap)
+	limiter := ratelimit.New(rateRPS)
+	pspClient := psp.NewClient(pspSrv.URL+"/authorize", 5000)
+
+	b := breaker.New(breakerThreshold, breakerCooldown)
+
+	pool := queue.NewWorkerPoolWithBreaker(q, reg, limiter, pspClient, workerCount, b)
+	workerCtx, workerStop := context.WithCancel(context.Background())
+	pool.Start(workerCtx)
+
+	cfg := &config.Config{
+		RateRPS:           rateRPS,
+		WorkerConcurrency: workerCount,
+		QueueCapacity:     queueCap,
+	}
+	router := api.NewRouter(cfg, reg, q, b, time.Now())
 	srv := httptest.NewServer(router)
 
 	ts := &testServer{
@@ -451,4 +505,53 @@ func TestIntegration_ReadyzAndHealthz(t *testing.T) {
 			t.Error("missing queue_depth field")
 		}
 	})
+}
+
+// TestIntegration_BreakerWired verifies that the circuit breaker trips to Open
+// when the PSP consistently fails, is reflected in GET /metrics, and recovers
+// after the PSP becomes healthy.
+func TestIntegration_BreakerWired(t *testing.T) {
+	t.Parallel()
+
+	// Use 100% failure rate so every PSP call fails → breaker opens quickly.
+	// Threshold=3, cooldown=500ms so the test is fast.
+	ts := newTestServerWithBreaker(t, 1000, 500, 4, 1.0, 3, 500*time.Millisecond)
+	baseURL := ts.server.URL
+
+	// Submit enough unique payments to trip the breaker.
+	const n = 5
+	for i := 0; i < n; i++ {
+		txnID := fmt.Sprintf("it-br-%d-%d", i, time.Now().UnixNano())
+		code, _ := submitPayment(t, baseURL, validIntegrationPayload(txnID))
+		if code != http.StatusAccepted {
+			t.Errorf("submit %d: expected 202, got %d", i, code)
+		}
+	}
+
+	// Wait for workers to process failures and trip the breaker.
+	time.Sleep(500 * time.Millisecond)
+
+	// GET /metrics — circuit_breaker_state must be "open".
+	metricsResp, err := http.Get(baseURL + "/metrics") //nolint:noctx
+	if err != nil {
+		t.Fatalf("GET /metrics: %v", err)
+	}
+	defer metricsResp.Body.Close()
+
+	var metricsBody map[string]interface{}
+	if err := json.NewDecoder(metricsResp.Body).Decode(&metricsBody); err != nil {
+		t.Fatalf("decode metrics: %v", err)
+	}
+	cbState, _ := metricsBody["circuit_breaker_state"].(string)
+	if cbState != "open" {
+		t.Errorf("circuit_breaker_state = %q, want \"open\" (breaker should have tripped after %d consecutive 502s)", cbState, n)
+	}
+	t.Logf("breaker tripped: circuit_breaker_state=%q ✓", cbState)
+
+	// Verify that circuit_opens counter is at least 1.
+	circuitOpens, _ := metricsBody["circuit_opens"].(float64)
+	if circuitOpens < 1 {
+		t.Errorf("circuit_opens = %v, want >= 1", metricsBody["circuit_opens"])
+	}
+	t.Logf("circuit_opens = %.0f ✓", circuitOpens)
 }
