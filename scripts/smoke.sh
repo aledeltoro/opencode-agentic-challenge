@@ -53,8 +53,8 @@ rm -f "$STATUS_BODY_FILE"
 
 echo "$STATUS_RESP" | jq . 2>/dev/null || echo "$STATUS_RESP"
 
-if [ "$POLL_STATUS" != "200" ] && [ "$POLL_STATUS" != "404" ] && [ "$POLL_STATUS" != "501" ]; then
-  echo "FAIL: GET $POLL_URL returned $POLL_STATUS (expected 200/404/501)"
+if [ "$POLL_STATUS" != "200" ] && [ "$POLL_STATUS" != "404" ]; then
+  echo "FAIL: GET $POLL_URL returned $POLL_STATUS (expected 200 or 404)"
   exit 1
 fi
 echo "PASS: GET $POLL_URL -> $POLL_STATUS"
@@ -70,8 +70,6 @@ if [ "$DUP_STATUS" = "409" ]; then
   echo "PASS: duplicate correctly rejected with 409"
 elif [ "$DUP_STATUS" = "200" ]; then
   echo "PASS: duplicate returned cached result (200 idempotent replay)"
-elif [ "$DUP_STATUS" = "501" ]; then
-  echo "INFO: duplicate detection not yet implemented (Phase 1 stub) - skipping assertion"
 else
   echo "FAIL: unexpected status $DUP_STATUS for duplicate submission"
   exit 1

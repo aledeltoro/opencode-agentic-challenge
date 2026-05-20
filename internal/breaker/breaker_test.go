@@ -237,11 +237,10 @@ func TestBreakerConcurrentExecute(t *testing.T) {
 // TestBreakerCircuitOpensMetric verifies that metrics.Global.CircuitOpens is
 // incremented when the breaker transitions from Closed to Open.
 func TestBreakerCircuitOpensMetric(t *testing.T) {
-	t.Parallel()
-
-	// Record the counter before so we measure the delta (other tests may have
-	// incremented Global.CircuitOpens as well).
-	before := metrics.Global.CircuitOpens.Load()
+	// Reset the shared singleton so this test is hermetic regardless of what
+	// other parallel breaker tests may have incremented.
+	metrics.Global.Reset()
+	t.Cleanup(func() { metrics.Global.Reset() })
 
 	now, _ := advanceClock(time.Now())
 	b := newWithClock(3, time.Second, now)
@@ -251,9 +250,8 @@ func TestBreakerCircuitOpensMetric(t *testing.T) {
 		_ = b.Execute(failFn)
 	}
 
-	after := metrics.Global.CircuitOpens.Load()
-	if after <= before {
-		t.Errorf("CircuitOpens: before=%d after=%d; expected increment on Closed→Open transition",
-			before, after)
+	opened := metrics.Global.CircuitOpens.Load()
+	if opened != 1 {
+		t.Errorf("CircuitOpens = %d, want 1 (exactly one Closed→Open transition)", opened)
 	}
 }

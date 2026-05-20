@@ -23,11 +23,12 @@ import (
 // ---- flags -------------------------------------------------------------------
 
 var (
-	flagURL     = flag.String("url", "http://localhost:8080", "server base URL")
-	flagN       = flag.Int("n", 200, "total number of requests to send")
-	flagDup     = flag.Float64("dup", 0.1, "fraction of requests that are duplicates (same txn_id)")
-	flagBurstMS = flag.Int("burst-ms", 5000, "spread requests over this many milliseconds")
-	flagWorkers = flag.Int("workers", 20, "concurrent HTTP workers")
+	flagURL         = flag.String("url", "http://localhost:8080", "server base URL")
+	flagN           = flag.Int("n", 200, "total number of requests to send")
+	flagDup         = flag.Float64("dup", 0.1, "fraction of requests that are duplicates (same txn_id)")
+	flagBurstMS     = flag.Int("burst-ms", 5000, "spread requests over this many milliseconds")
+	flagWorkers     = flag.Int("workers", 20, "concurrent HTTP workers for POST phase")
+	flagPollWorkers = flag.Int("poll-workers", 40, "concurrent workers for E2E terminal polling")
 )
 
 // ---- request / response shapes -----------------------------------------------
@@ -317,11 +318,16 @@ func main() {
 	e2eCh := make(chan e2eResult, uniqueCount)
 	polled := make(map[string]bool)
 
+	// Semaphore gates poll concurrency so we don't fire one goroutine per txn_id.
+	pollSem := make(chan struct{}, *flagPollWorkers)
+
 	stMu.Lock()
 	for id, st := range submitTimes {
 		if !polled[id] {
 			polled[id] = true
+			pollSem <- struct{}{}
 			go func(txnID string, start time.Time) {
+				defer func() { <-pollSem }()
 				e2eCh <- pollTerminal(*flagURL, txnID, start)
 			}(id, st)
 		}
